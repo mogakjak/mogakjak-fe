@@ -9,6 +9,26 @@ export type MyGroup = {
   myFocusCheckEnabled?: boolean;
   todayQuote?: QuoteCard | null;
   members: HomeGroupMember[];
+  /** 표시 전용 공식 라운지 NPC (실제 사용자/집중 기록 없음) */
+  npcMembers?: LoungeNpcMember[];
+  /** 화면 노출용 인원 수 (실제 사용자 + NPC, 실제 0명일 때 홈 노출 보정 포함) */
+  displayMemberCount?: number;
+};
+
+/** A: 모각이(장시간 몰입형), B: 집중이(규칙적 몰입형), C: 동동이(유동적 작업형) */
+export type LoungeNpcType = "A" | "B" | "C";
+
+export type LoungeNpcMember = {
+  npcId: string;
+  npcType: LoungeNpcType;
+  nickname: string;
+  profileUrl?: string | null;
+  level: number;
+  participationStatus: "NOT_PARTICIPATING" | "RESTING" | "PARTICIPATING";
+  enteredAt?: string | null;
+  /** NPC 타이머는 비공개 정책이라 화면에 노출하지 않음 */
+  personalTimerSeconds?: number | null;
+  todoTitle?: string | null;
 };
 
 /** 멤버카드에 노출하는 선택 작업 스냅샷 (누적 몰입 시간) */

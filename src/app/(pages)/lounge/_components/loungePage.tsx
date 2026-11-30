@@ -25,12 +25,21 @@ import { getUserIdFromToken } from "@/app/_lib/getJwtExp";
 import { loungeKeys } from "@/app/api/lounge/keys";
 import { groupKeys } from "@/app/api/groups/keys";
 import GroupFriendField from "@/app/(pages)/group/_components/field/groupFriendField";
-import type { HomeGroupMember } from "@/app/_types/groups";
+import type { HomeGroupMember, LoungeNpcMember } from "@/app/_types/groups";
 import { sendGAEvent } from "@next/third-parties/google";
 import { useSelectedTodoActualSeconds } from "@/app/_hooks/todo/useSelectedTodoActualSeconds";
 import { useRandomQuote } from "@/app/_hooks/quotes/useRandomQuote";
 
-function toDisplayStatus(member: HomeGroupMember) {
+// NPC 입·퇴장(활동 시간 종료, 3~5분 지연 충원/퇴장)은 실제 사용자 이벤트 없이도 일어나므로 주기적으로 갱신
+const LOUNGE_SUMMARY_REFETCH_MS = 30 * 1000;
+
+type LoungeEntry =
+  | { kind: "member"; member: HomeGroupMember }
+  | { kind: "npc"; npc: LoungeNpcMember };
+
+function toDisplayStatus(
+  member: Pick<HomeGroupMember, "participationStatus">,
+) {
   if (member.participationStatus === "PARTICIPATING") return "active" as const;
   if (member.participationStatus === "RESTING") return "rest" as const;
   return "end" as const;
@@ -64,6 +73,7 @@ export default function LoungePage() {
 
   const { data: lounge, isLoading: loungeLoading } = useOfficialLoungeSummary({
     enabled: entered,
+    refetchInterval: entered ? LOUNGE_SUMMARY_REFETCH_MS : false,
   });
 
   const { isRunning, forceStopTimer } = useTimer();
@@ -160,24 +170,54 @@ export default function LoungePage() {
     };
   }, []);
 
-  const displayedMembers = useMemo(() => {
-    const members = lounge?.members ?? [];
-    if (!currentUserId) return members;
-    return [...members].sort((a, b) => {
-      if (a.userId === currentUserId) return -1;
-      if (b.userId === currentUserId) return 1;
-      return 0;
+  const npcMembers: LoungeNpcMember[] = useMemo(
+    () => lounge?.npcMembers ?? [],
+    [lounge?.npcMembers],
+  );
+
+  // NPC는 실제 멤버와 구분 없이 입장 순서대로 섞어서 노출 (본인은 항상 맨 앞)
+  const displayedEntries = useMemo<LoungeEntry[]>(() => {
+    const entries: LoungeEntry[] = [
+      ...(lounge?.members ?? []).map((member) => ({
+        kind: "member" as const,
+        member,
+      })),
+      ...npcMembers.map((npc) => ({ kind: "npc" as const, npc })),
+    ];
+    const enteredTime = (entry: LoungeEntry) => {
+      const value =
+        entry.kind === "member" ? entry.member.enteredAt : entry.npc.enteredAt;
+      const time = value ? new Date(value).getTime() : NaN;
+      return Number.isNaN(time) ? Number.POSITIVE_INFINITY : time;
+    };
+    const isMe = (entry: LoungeEntry) =>
+      entry.kind === "member" && entry.member.userId === currentUserId;
+    return entries.sort((a, b) => {
+      if (isMe(a)) return -1;
+      if (isMe(b)) return 1;
+      return enteredTime(a) - enteredTime(b);
     });
-  }, [currentUserId, lounge?.members]);
+  }, [currentUserId, lounge?.members, npcMembers]);
+
+  // NPC 응원은 서버에 보내지 않고 화면에서만 반영
+  const [npcCheerCounts, setNpcCheerCounts] = useState<Record<string, number>>(
+    {},
+  );
+  const npcIds = useMemo(
+    () => new Set(npcMembers.map((npc) => npc.npcId)),
+    [npcMembers],
+  );
 
   const participatingMemberCount = useMemo(() => {
-    if (!lounge?.members?.length) return 0;
-    return lounge.members.filter(
-      (m) => m.participationStatus !== "NOT_PARTICIPATING",
-    ).length;
-  }, [lounge?.members]);
+    const isParticipating = (m: Pick<HomeGroupMember, "participationStatus">) =>
+      m.participationStatus !== "NOT_PARTICIPATING";
+    return (
+      (lounge?.members ?? []).filter(isParticipating).length +
+      npcMembers.filter(isParticipating).length
+    );
+  }, [lounge?.members, npcMembers]);
 
-  const memberListTotal = lounge?.members?.length ?? 0;
+  const memberListTotal = (lounge?.members?.length ?? 0) + npcMembers.length;
   const mateCount = lounge?.maxMemberCount ?? memberListTotal;
   const { data: randomQuote, isPending: quoteLoading } = useRandomQuote(entered);
   const quoteContent =
@@ -186,6 +226,13 @@ export default function LoungePage() {
   const focusEnabled = lounge?.myFocusCheckEnabled ?? false;
 
   const handleCheer = async (targetUserId: string) => {
+    if (npcIds.has(targetUserId)) {
+      setNpcCheerCounts((prev) => ({
+        ...prev,
+        [targetUserId]: (prev[targetUserId] ?? 0) + 1,
+      }));
+      return;
+    }
     sendGAEvent("event", "lounge_cheer_click");
     try {
       await cheerMutation.mutateAsync(targetUserId);
@@ -320,7 +367,30 @@ export default function LoungePage() {
               ) : (
                 <div className="w-full flex-1 overflow-y-auto">
                   <div className="grid grid-cols-4 gap-x-5 gap-y-3">
-                    {displayedMembers.map((member) => {
+                    {displayedEntries.map((entry) => {
+                      if (entry.kind === "npc") {
+                        const { npc } = entry;
+                        return (
+                          <GroupFriendField
+                            key={`npc-${npc.npcId}`}
+                            status={toDisplayStatus(npc)}
+                            friendName={npc.nickname}
+                            level={npc.level}
+                            isPublic={true}
+                            isMate={false}
+                            task={npc.todoTitle ?? undefined}
+                            profileUrl={npc.profileUrl ?? undefined}
+                            isCurrentUser={false}
+                            isHost={false}
+                            cheerCount={npcCheerCounts[npc.npcId] ?? 0}
+                            userId={npc.npcId}
+                            groupId={lounge?.groupId}
+                            onCheerClick={handleCheer}
+                            showCheerAction={true}
+                          />
+                        );
+                      }
+                      const { member } = entry;
                       const isCurrentUser = member.userId === currentUserId;
                       const todoActual = member.todo?.actualTimeInSeconds;
                       const activeTime = isCurrentUser && myTodoActual.hasTodo

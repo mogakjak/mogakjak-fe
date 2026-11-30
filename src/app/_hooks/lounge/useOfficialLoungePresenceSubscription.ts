@@ -5,7 +5,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useWebSocket } from "@/app/_hooks/_websocket/useWebSocket";
 import { loungeKeys } from "@/app/api/lounge/keys";
 import { groupKeys } from "@/app/api/groups/keys";
-import type { HomeGroupMember, MyGroup } from "@/app/_types/groups";
+import type { HomeGroupMember, LoungeNpcMember, MyGroup } from "@/app/_types/groups";
+import { normalizeNpcMembers } from "@/app/api/lounge/api";
 
 export type OfficialLoungePresenceUpdateMessage = {
   loungeId: string;
@@ -14,7 +15,19 @@ export type OfficialLoungePresenceUpdateMessage = {
   currentMemberCount: number;
   maxMemberCount: number;
   members: HomeGroupMember[];
+  npcMembers?: LoungeNpcMember[] | null;
+  displayMemberCount?: number | null;
 };
+
+/** presence 메시지에 NPC 정보가 없으면 기존 값을 유지 */
+const pickNpcFields = (message: OfficialLoungePresenceUpdateMessage) => ({
+  ...(message.npcMembers != null && {
+    npcMembers: normalizeNpcMembers(message.npcMembers),
+  }),
+  ...(message.displayMemberCount != null && {
+    displayMemberCount: message.displayMemberCount,
+  }),
+});
 
 type UseOfficialLoungePresenceSubscriptionOptions = {
   enabled?: boolean;
@@ -40,8 +53,14 @@ export function useOfficialLoungePresenceSubscription({
         currentMemberCount: message.currentMemberCount,
         maxMemberCount: message.maxMemberCount,
         members: message.members,
+        ...pickNpcFields(message),
       };
     });
+
+    // 실제 사용자 입·퇴장에 따라 NPC 구성이 바뀌므로 최신 NPC 목록을 다시 받아옴
+    if (message.npcMembers == null) {
+      void queryClient.invalidateQueries({ queryKey: loungeKeys.summary() });
+    }
 
     queryClient.setQueryData<MyGroup[] | undefined>(groupKeys.my(), (prev) => {
       if (!prev) return prev;
@@ -56,6 +75,7 @@ export function useOfficialLoungePresenceSubscription({
           currentMemberCount: message.currentMemberCount,
           maxMemberCount: message.maxMemberCount,
           members: message.members,
+          ...pickNpcFields(message),
         };
       });
     });
