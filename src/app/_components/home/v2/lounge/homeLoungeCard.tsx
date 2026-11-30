@@ -45,7 +45,9 @@ function HomeLoungeCardContent({ lounge }: { lounge: MyGroup }) {
     closeBlocked,
   } = useGroupRowActions(lounge);
 
-  const currentCount = lounge.currentMemberCount ?? activeCount;
+  // displayMemberCount: 실제 사용자 + NPC (실제 0명이면 홈에만 3명으로 보정 노출)
+  const currentCount =
+    lounge.displayMemberCount ?? lounge.currentMemberCount ?? activeCount;
   const maxCount = lounge.maxMemberCount ?? totalCount;
 
   return (

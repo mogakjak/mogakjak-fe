@@ -23,6 +23,8 @@ export const useLeaveOfficialLounge = () => {
                 maxMemberCount: summary.maxMemberCount,
                 hasEntered: summary.hasEntered,
                 members: summary.members,
+                npcMembers: summary.npcMembers,
+                displayMemberCount: summary.displayMemberCount,
               }
             : group,
         ),

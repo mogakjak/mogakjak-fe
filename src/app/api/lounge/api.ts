@@ -1,5 +1,5 @@
 import { request } from "../request";
-import type { MyGroup, QuoteCard } from "@/app/_types/groups";
+import type { LoungeNpcMember, MyGroup, QuoteCard } from "@/app/_types/groups";
 
 const LOUNGE_BASE = "/api/lounge";
 
@@ -33,6 +33,10 @@ type OfficialLoungeSummaryResponse = {
     cheerCount?: number | null;
     isMate?: boolean | null;
   }>;
+  npcMembers?: Array<
+    Partial<LoungeNpcMember> & Pick<LoungeNpcMember, "npcId">
+  > | null;
+  displayMemberCount?: number | null;
 };
 
 export type OfficialLoungeFocusCheckRequest = {
@@ -63,6 +67,21 @@ const normalizeMembers = (
     isMate: member.isMate ?? false,
   }));
 
+export const normalizeNpcMembers = (
+  npcMembers: OfficialLoungeSummaryResponse["npcMembers"],
+): LoungeNpcMember[] =>
+  (npcMembers ?? []).map((npc) => ({
+    npcId: npc.npcId,
+    npcType: npc.npcType ?? "A",
+    nickname: npc.nickname ?? "",
+    profileUrl: npc.profileUrl ?? null,
+    level: npc.level ?? 1,
+    participationStatus: npc.participationStatus ?? "PARTICIPATING",
+    enteredAt: npc.enteredAt ?? null,
+    personalTimerSeconds: npc.personalTimerSeconds ?? null,
+    todoTitle: npc.todoTitle ?? null,
+  }));
+
 const normalizeSummary = (
   summary: OfficialLoungeSummaryResponse,
 ): MyGroup => ({
@@ -76,6 +95,8 @@ const normalizeSummary = (
   myFocusCheckEnabled: summary.myFocusCheckEnabled,
   todayQuote: summary.todayQuote ?? null,
   members: normalizeMembers(summary.members),
+  npcMembers: normalizeNpcMembers(summary.npcMembers),
+  displayMemberCount: summary.displayMemberCount ?? undefined,
 });
 
 export const getOfficialLoungeSummary = async () => {
