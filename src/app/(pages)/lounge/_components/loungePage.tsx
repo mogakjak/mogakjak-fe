@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import GroupChat from "@/app/_components/group/chat/GroupChat";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/button";
@@ -480,6 +481,7 @@ export default function LoungePage() {
         </div>
       )}
 
+      {entered && !isExiting && lounge?.groupId && <GroupChat key={lounge.groupId} groupId={lounge.groupId} groupName={loungeTitle} />}
       {openReview && (
         <div
           className="fixed inset-0 bg-black/30 flex items-center justify-center z-50"

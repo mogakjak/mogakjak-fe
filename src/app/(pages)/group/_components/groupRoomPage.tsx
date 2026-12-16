@@ -11,6 +11,7 @@ import RoomModal from "@/app/_components/home/room/roomModal";
 import { useGroupMemberStatus } from "@/app/_hooks/_websocket/status/useGroupMemberStatus";
 import { useIsGroupHost } from "@/app/_hooks/groups/useIsGroupHost";
 import { getGroupHostAck, putGroupHostAck } from "@/app/api/groups/api";
+import GroupChat from "@/app/_components/group/chat/GroupChat";
 import AlertModal from "@/app/_components/common/timer/alertModal";
 
 type GroupRoomPageProps = {
@@ -121,6 +122,7 @@ export default function GroupRoomPage({ groupid }: GroupRoomPageProps) {
         )}
       </div>
 
+      {data && validGroupId && <GroupChat key={validGroupId} groupId={validGroupId} groupName={data.name} />}
       {groupEditOpen && (
         <div className="z-50 fixed inset-0 bg-black/30 flex items-center justify-center">
           <RoomModal
