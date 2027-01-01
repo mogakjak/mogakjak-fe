@@ -43,3 +43,7 @@ next-env.d.ts
 *storybook.log
 storybook-static
 .vscode/settings.json
+# Local chat browser contract artifacts
+.chat-e2e/
+playwright-report/
+test-results/

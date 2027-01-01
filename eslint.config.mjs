@@ -18,6 +18,9 @@ const eslintConfig = [...compat.extends("next/core-web-vitals", "next/typescript
     ".next/**",
     "out/**",
     "build/**",
+    ".chat-e2e/**",
+    "test-results/**",
+    "playwright-report/**",
     "next-env.d.ts",
   ],
 }, ...storybook.configs["flat/recommended"]];
