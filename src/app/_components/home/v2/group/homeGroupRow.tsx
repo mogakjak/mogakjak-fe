@@ -8,6 +8,7 @@ import HomeButton from "../../room/homeButton";
 import GroupRowMenu from "../../room/groupRowMenu";
 import type { MyGroup } from "@/app/_types/groups";
 import { useGroupRowActions } from "@/app/_hooks/groups/useGroupRowActions";
+import { useGroupChatHasNew } from "@/app/_hooks/groups/useGroupChatHasNew";
 
 type HomeGroupRowProps = {
   group: MyGroup;
@@ -28,6 +29,8 @@ export default function HomeGroupRow({ group }: HomeGroupRowProps) {
     confirmLeave,
     hostLeaveBlocked,
   } = useGroupRowActions(group);
+
+  const hasNewChat = useGroupChatHasNew(group.groupId);
 
   return (
     <div className="flex items-center px-5 py-4 border-b border-gray-200">
@@ -53,6 +56,15 @@ export default function HomeGroupRow({ group }: HomeGroupRowProps) {
           </p>
           {isHost && (
             <Image src="/Icons/king.svg" alt="방장" width={20} height={20} />
+          )}
+          {hasNewChat && (
+            <Image
+              src="/Icons/chat/new.svg"
+              alt="새 채팅 메시지"
+              width={20}
+              height={20}
+              className="shrink-0"
+            />
           )}
         </div>
         <StateButton state={activeCount >= 1} />

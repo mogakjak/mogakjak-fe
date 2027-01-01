@@ -253,3 +253,10 @@ export const putGroupHostAck = (groupId: string) =>
   request<void>(GROUPS_BASE, `/${groupId}/host-ack`, {
     method: "PUT",
   });
+
+export type GroupChatState = { groupId: string; hasNew: boolean };
+
+export const getGroupChatState = (groupId: string) =>
+  request<GroupChatState>(GROUPS_BASE, `/${groupId}/chat/state`, {
+    method: "GET",
+  });

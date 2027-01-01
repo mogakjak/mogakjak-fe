@@ -481,7 +481,15 @@ export default function LoungePage() {
         </div>
       )}
 
-      {entered && !isExiting && lounge?.groupId && <GroupChat key={lounge.groupId} groupId={lounge.groupId} groupName={loungeTitle} />}
+      {entered && !isExiting && lounge?.groupId && (
+        <GroupChat
+          key={lounge.groupId}
+          groupId={lounge.groupId}
+          groupName={loungeTitle}
+          groupImageUrl={lounge.imageUrl}
+          focusingCount={participatingMemberCount}
+        />
+      )}
       {openReview && (
         <div
           className="fixed inset-0 bg-black/30 flex items-center justify-center z-50"

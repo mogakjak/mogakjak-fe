@@ -35,6 +35,10 @@ export default function GroupRoomPage({ groupid }: GroupRoomPageProps) {
     enabled: !!validGroupId && !!data,
   });
   const isHost = useIsGroupHost(memberStatuses);
+  const focusingCount =
+    Array.from(memberStatuses.values()).filter(
+      (status) => status.participationStatus !== "NOT_PARTICIPATING",
+    ).length || data?.participatingMemberCount || 0;
 
   useEffect(() => {
     if (!validGroupId) return;
@@ -122,7 +126,15 @@ export default function GroupRoomPage({ groupid }: GroupRoomPageProps) {
         )}
       </div>
 
-      {data && validGroupId && <GroupChat key={validGroupId} groupId={validGroupId} groupName={data.name} />}
+      {data && validGroupId && (
+        <GroupChat
+          key={validGroupId}
+          groupId={validGroupId}
+          groupName={`${data.name} 팀`}
+          groupImageUrl={data.imageUrl}
+          focusingCount={focusingCount}
+        />
+      )}
       {groupEditOpen && (
         <div className="z-50 fixed inset-0 bg-black/30 flex items-center justify-center">
           <RoomModal

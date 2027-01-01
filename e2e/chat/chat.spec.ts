@@ -41,10 +41,10 @@ test('concurrent sends are ordered and unique; opening one tab clears only that 
 
 test('history pages prepend without gaps and 15s polling repairs a dropped Redis delivery',async({page,request})=>{
   const w=await world(request,205);await view(page,w,w.owner);await open(page);await expect(page.locator('[data-message-id]')).toHaveCount(50);
-  await page.getByRole('button',{name:'이전 대화 불러오기',exact:true}).click();await expect(page.locator('[data-message-id]')).toHaveCount(100);
+  const older=()=>page.getByRole('log').locator('..').evaluate(element=>{element.scrollTop=0;element.dispatchEvent(new Event('scroll',{bubbles:true}));});
+  await older();await expect(page.locator('[data-message-id]')).toHaveCount(100);
   expect(await page.getByRole('log').locator('..').evaluate(element=>element.scrollTop)).toBeGreaterThan(500);
-  for(let i=0;i<3;i++)await page.getByRole('button',{name:'이전 대화 불러오기',exact:true}).click();
-  await expect(page.locator('[data-message-id]')).toHaveCount(205);await expect(page.getByRole('button',{name:'이전 대화 불러오기',exact:true})).toHaveCount(0);
+  for(const count of [150,200,205]){await older();await expect(page.locator('[data-message-id]')).toHaveCount(count);}
   await request.post(`${backend}/fixture/pause?paused=true`);await post(request,w,w.member,'전달 유실 복구');
   await expect(page.getByText('전달 유실 복구',{exact:true})).toBeVisible({timeout:25_000});
   await request.post(`${backend}/fixture/pause?paused=false`);await expect(page.locator('[data-message-id]')).toHaveCount(206);
@@ -72,7 +72,7 @@ test('emoji code points, IME, multiline, KST midnight and responsive floating la
   const w=await world(request,2);await view(page,w,w.owner);await open(page);
   await expect(page.getByText('2026년 12월 15일',{exact:true})).toBeVisible();await expect(page.getByText('2026년 12월 16일',{exact:true})).toBeVisible();
   const input=page.getByRole('textbox',{name:'메시지 입력'});await input.fill('조합 중');await input.dispatchEvent('keydown',{key:'Enter',code:'Enter',isComposing:true,keyCode:229});await expect(input).toHaveValue('조합 중');
-  await input.fill('😀'.repeat(2001));await expect(page.getByRole('button',{name:'메시지 전송',exact:true})).toBeDisabled();await input.fill('😀'.repeat(2000));await expect(page.getByRole('button',{name:'메시지 전송',exact:true})).toBeEnabled();await page.getByRole('button',{name:'메시지 전송',exact:true}).click();await expect(page.locator('[data-message-id]')).toHaveCount(3);
+  await input.fill('😀'.repeat(2001));await expect(input).toHaveValue('😀'.repeat(2000));await expect(page.getByRole('button',{name:'메시지 전송',exact:true})).toBeEnabled();await page.getByRole('button',{name:'메시지 전송',exact:true}).click();await expect(page.locator('[data-message-id]')).toHaveCount(3);
   await input.fill('입력 중\n다음 줄');await page.getByRole('button',{name:'채팅창 접기',exact:true}).click();await open(page);await expect(input).toHaveValue('입력 중\n다음 줄');
   await page.screenshot({path:'.chat-e2e/chat-desktop.png'});await page.setViewportSize({width:390,height:844});
   const bounds=await page.getByRole('dialog').boundingBox();expect(bounds!.x).toBeGreaterThanOrEqual(0);expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(390);
@@ -83,9 +83,9 @@ test('emoji code points, IME, multiline, KST midnight and responsive floating la
 test('new message notice preserves old scroll and collapsed preview expires without clearing New',async({page,request})=>{
  const w=await world(request,60);await view(page,w,w.owner);await open(page);
  const history=page.getByRole('log').locator('..');await history.evaluate(element=>{element.scrollTop=0;element.dispatchEvent(new Event('scroll',{bubbles:true}));});
- await post(request,w,w.member,'스크롤 중 수신');await expect(page.getByRole('button',{name:'새 메시지 ↓',exact:true})).toBeVisible();
+ await post(request,w,w.member,'스크롤 중 수신');await expect(page.getByRole('button',{name:'새 메시지',exact:true})).toBeVisible();
  expect(await history.evaluate(element=>element.scrollTop)).toBeLessThan(100);
- await page.getByRole('button',{name:'새 메시지 ↓',exact:true}).click();expect(await history.evaluate(element=>element.scrollTop)).toBeGreaterThan(500);
+ await page.getByRole('button',{name:'새 메시지',exact:true}).click();expect(await history.evaluate(element=>element.scrollTop)).toBeGreaterThan(500);
  await page.getByRole('button',{name:'채팅창 접기',exact:true}).click();await post(request,w,w.member,'30초 미리보기');
  await expect(page.getByText('30초 미리보기',{exact:true})).toBeVisible();
  await expect(page.getByText('30초 미리보기',{exact:true})).toHaveCount(0,{timeout:35_000});await expect(page.getByLabel('새 메시지',{exact:true})).toBeVisible();
