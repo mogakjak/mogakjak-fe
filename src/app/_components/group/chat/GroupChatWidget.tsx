@@ -1,123 +1,310 @@
-'use client';
-/* eslint-disable @next/next/no-img-element -- User-selected avatar hosts are rendered directly without an image proxy. */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { useGroupChat } from '@/app/_hooks/chat/useGroupChat';
-import { type ChatRuntime } from '@/app/_lib/group-chat/runtime';
-import { canSendChat, chatDate, chatError, chatTime, codePointLength } from '@/app/_lib/group-chat/presentation';
-import styles from './chat.module.css';
-const EMOJI = ['😊', '👍', '🔥', '💪', '🎉', '❤️', '🥰', '👏'];
-type Position = { x: number; y: number };
-const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, Math.max(min, max)));
+"use client";
+/* eslint-disable @next/next/no-img-element -- 그룹 이미지는 외부 호스트가 다양해 next/image 허용 목록으로 다룰 수 없다. */
 
-export default function GroupChatWidget({ groupId, userId, groupName, runtime }: { groupId: string; userId: string; groupName: string; runtime: ChatRuntime }) {
-  const chat = useGroupChat(groupId, userId, runtime);
-  const [mounted, setMounted] = useState(false), [open, setOpen] = useState(false), [draft, setDraft] = useState(''), [emoji, setEmoji] = useState(false);
-  const [position, setPosition] = useState<Position | null>(null), [viewport, setViewport] = useState({ width: 0, height: 0 });
-  const [unpinned, setUnpinned] = useState(false), [newBelow, setNewBelow] = useState(false);
-  const list = useRef<HTMLDivElement>(null), input = useRef<HTMLTextAreaElement>(null), fab = useRef<HTMLButtonElement>(null);
-  const drag = useRef<{ start: Position; origin: Position; moved: boolean } | null>(null), skipClick = useRef(false);
-  const lastMessage = useRef<string | null>(null), prepend = useRef<{ height: number; top: number; id: string | null; offset: number } | null>(null);
-  const state = chat.snapshot;
-  const { setOpen: syncOpen, rendered: confirmRendered } = chat;
-  useEffect(() => {
-    setMounted(true);
-    const resize = () => {
-      setViewport({ width: innerWidth, height: innerHeight });
-      setPosition(old => ({ x: clamp(old?.x ?? innerWidth - 80, 16, innerWidth - 72), y: clamp(old?.y ?? innerHeight - 80, 16, innerHeight - 72) }));
-    };
-    resize();
-    try { const saved = JSON.parse(sessionStorage.getItem('groupChat.fabPosition') ?? 'null'); if (Number.isFinite(saved?.x) && Number.isFinite(saved?.y)) setPosition({ x: clamp(saved.x,16,innerWidth-72), y: clamp(saved.y,16,innerHeight-72) }); } catch { /* optional position preference */ }
-    window.addEventListener('resize', resize); return () => window.removeEventListener('resize', resize);
-  }, []);
-  useEffect(() => { syncOpen(open); if (open) input.current?.focus(); }, [open, syncOpen]);
-  useEffect(() => {
-    if (open && state?.phase === 'ready' && state.completedSequence !== null) confirmRendered(state.messages.at(-1)?.sequence ?? '0');
-  }, [open, state?.messages, state?.phase, state?.completedSequence, confirmRendered]);
-  useLayoutEffect(() => {
-    if (!open || !list.current) return;
-    const element = list.current, latest = state?.messages.at(-1)?.id ?? null;
-    if (prepend.current) {
-      if (state?.loadingOlder) return;
-      const anchor = [...element.querySelectorAll<HTMLElement>('[data-message-id]')].find(node => node.dataset.messageId === prepend.current?.id);
-      element.scrollTop = anchor ? element.scrollTop + anchor.getBoundingClientRect().top - element.getBoundingClientRect().top - prepend.current.offset
-        : prepend.current.top + element.scrollHeight - prepend.current.height;
-      prepend.current = null;
-    } else if (!unpinned || lastMessage.current === null) { element.scrollTop = element.scrollHeight; setNewBelow(false); }
-    if (unpinned && lastMessage.current !== null && latest !== lastMessage.current) setNewBelow(true);
-    lastMessage.current = latest;
-  }, [open, state?.messages, state?.loadingOlder, unpinned]);
-  useLayoutEffect(() => { if (input.current) { input.current.style.height = 'auto'; input.current.style.height = `${Math.min(input.current.scrollHeight, 120)}px`; } }, [draft, open]);
-  const move = (next: Position) => { const value = { x: clamp(next.x,16,innerWidth-72), y: clamp(next.y,16,innerHeight-72) }; setPosition(value); return value; };
-  const save = (next: Position) => { try { sessionStorage.setItem('groupChat.fabPosition', JSON.stringify(next)); } catch { /* private browsing */ } };
-  function submit() {
-    if (!canSendChat(draft) || state?.phase !== 'ready' || state.completedSequence === null) return;
-    const text = draft; if (chat.send(text)) { setDraft(''); setUnpinned(false); input.current?.focus(); }
+import { PointerEvent, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import Image from "next/image";
+import clsx from "clsx";
+import { useGroupChat } from "@/app/_hooks/chat/useGroupChat";
+import type { ChatRuntime } from "@/app/_lib/group-chat/runtime";
+import type { RecoverySnapshot } from "@/app/_lib/group-chat/engine/recovery.mjs";
+import {
+  CHAT_SIZE,
+  canSendChat,
+  chatError,
+  clamp,
+} from "@/app/_lib/group-chat/presentation";
+import ChatComposer from "./ChatComposer";
+import ChatFab, { FAB_SIZE, type Point } from "./ChatFab";
+import ChatMessageList from "./ChatMessageList";
+
+const SIDE_GAP = 24;
+const TOP_GAP = 100; // 헤더 72 + 간격 28
+const BOTTOM_GAP = 28;
+const PANEL_GAP = 16;
+const RESIZE_KEY_STEP = 20;
+// 이전 버튼(우측 하단)에서 저장한 좌표를 물려받지 않도록 별도 키를 쓴다.
+const POSITION_KEY = "groupChat.position";
+const DEFAULT_GROUP_IMAGE = "/favicon.svg";
+
+type Size = { width: number; height: number };
+
+const clampFab = (point: Point, viewport: Size): Point => ({
+  x: clamp(point.x, SIDE_GAP, viewport.width - FAB_SIZE - SIDE_GAP),
+  y: clamp(point.y, TOP_GAP, viewport.height - FAB_SIZE - BOTTOM_GAP),
+});
+
+function readSavedPosition(): Point | null {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(POSITION_KEY) ?? "null");
+    return Number.isFinite(saved?.x) && Number.isFinite(saved?.y) ? saved : null;
+  } catch {
+    return null;
   }
-  const panelWidth = Math.min(420, viewport.width - 32), panelHeight = Math.min(580, viewport.height - 112);
-  const panel = position ? { width: panelWidth, height: panelHeight,
-    left: clamp(position.x - panelWidth + 56, 16, viewport.width - panelWidth - 16),
-    top: clamp(position.y >= panelHeight + 28 ? position.y - panelHeight - 12 : position.y + 68, 16, viewport.height - panelHeight - 16) } : {};
-  const pending = state?.requests.filter(request => request.status !== 'sent' && !state.messages.some(message => message.sender.userId === userId && message.clientMessageId === request.clientMessageId)) ?? [];
-  const ready = state?.phase === 'ready' && state.completedSequence !== null;
-  const ended = state?.phase === 'ended';
-  let previousDate = '';
-  if (!mounted) return null;
-  return createPortal(<div className={styles.root}>
-    {open && <section role="dialog" aria-label={`${groupName} 그룹 채팅`} className={styles.panel} style={panel} onKeyDown={event => { if (event.key === 'Escape') { setOpen(false); fab.current?.focus(); } }}>
-      <header className={styles.header}><div><strong>{groupName}</strong><span>그룹 채팅</span></div><button type="button" aria-label="채팅창 접기" onClick={() => { setOpen(false); fab.current?.focus(); }}>−</button></header>
-      {(state?.lastError || state?.phase === 'offline' || state?.phase === 'auth-required' || ended) && <div className={styles.notice} role="status">{ended ? '더 이상 이 채팅에 참여할 수 없어요.' : chatError(state?.lastError?.status)}{!ended && <button type="button" onClick={chat.reconnect}>다시 연결</button>}</div>}
-      <div className={styles.history} ref={list} onScroll={event => { const el = event.currentTarget; setUnpinned(el.scrollHeight - el.scrollTop - el.clientHeight > 40); }}>
-        {state?.hasOlder && <button type="button" className={styles.older} disabled={state.loadingOlder} onClick={() => {
-          if (list.current) {
-            const box = list.current.getBoundingClientRect();
-            const anchor = [...list.current.querySelectorAll<HTMLElement>('[data-message-id]')].find(node => node.getBoundingClientRect().bottom > box.top);
-            prepend.current = { height:list.current.scrollHeight,top:list.current.scrollTop,id:anchor?.dataset.messageId ?? null,offset:anchor ? anchor.getBoundingClientRect().top-box.top : 0 };
-          }
-          void chat.older().catch(() => { prepend.current = null; });
-        }}>{state.loadingOlder ? '이전 대화 불러오는 중…' : '이전 대화 불러오기'}</button>}
-        {!ready && !ended && <p className={styles.empty} role="status">대화를 불러오고 있어요…</p>}
-        {ready && !state.messages.length && <p className={styles.empty}>아직 대화가 없어요.<br />함께하는 사람들에게 인사를 건네보세요!</p>}
-        <ol className={styles.messages} role="log" aria-live="polite" aria-relevant="additions text">
-          {state?.messages.map(message => {
-            const date = chatDate(message.sentAt), dateChanged = date !== previousDate; previousDate = date;
-            const mine = message.sender.userId === userId;
-            return <li key={message.id} data-message-id={message.id} data-sequence={message.sequence}>
-              {dateChanged && <div className={styles.date}>{date}</div>}
-              <div className={`${styles.row} ${mine ? styles.mine : ''}`}>
-                {!mine && <span className={styles.avatar}>{message.sender.profileUrl && !message.sender.isDeleted ? <img src={message.sender.profileUrl} alt="" referrerPolicy="no-referrer" onError={event => { event.currentTarget.style.display = 'none'; }} /> : '👤'}</span>}
-                <div className={styles.messageBody}>{!mine && <div className={styles.sender}>{message.sender.isDeleted ? '탈퇴한 사용자' : message.sender.nickname}{message.sender.groupRole === 'HOST' && !message.sender.isDeleted && <span aria-label="방장"> 👑</span>}</div>}
-                  <div className={styles.bubbleLine}><p className={styles.bubble}>{message.content}</p><time dateTime={message.sentAt}>{chatTime(message.sentAt)}</time></div>
-                </div>
+}
+
+function getNotice(snapshot: RecoverySnapshot | null) {
+  if (!snapshot) return null;
+  const { phase, lastError, completedSequence } = snapshot;
+  if (phase === "ended") return { text: chatError(403), canReconnect: false };
+  if (phase === "auth-required") return { text: chatError(401), canReconnect: true };
+  const status = lastError?.status;
+  if (phase === "ready" && (status === 400 || status === 409)) {
+    return { text: chatError(status), canReconnect: false };
+  }
+  const disconnected = phase !== "ready" && (completedSequence !== null || lastError);
+  if (!disconnected && !lastError) return null;
+  return {
+    text: "연결이 끊겼어요. 다시 연결하는 중...",
+    canReconnect: phase === "offline" || phase === "blocked",
+  };
+}
+
+type GroupChatWidgetProps = {
+  groupId: string;
+  userId: string;
+  groupName: string;
+  groupImageUrl?: string | null;
+  focusingCount?: number;
+  runtime: ChatRuntime;
+};
+
+export default function GroupChatWidget({
+  groupId,
+  userId,
+  groupName,
+  groupImageUrl,
+  focusingCount,
+  runtime,
+}: GroupChatWidgetProps) {
+  const chat = useGroupChat(groupId, userId, runtime);
+  const { snapshot, setOpen: syncOpen, rendered: confirmRendered } = chat;
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [viewport, setViewport] = useState<Size | null>(null);
+  const [moved, setMoved] = useState<Point | null>(null);
+  const [size, setSize] = useState<Size>({
+    width: CHAT_SIZE.width,
+    height: CHAT_SIZE.height,
+  });
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fabRef = useRef<HTMLButtonElement>(null);
+  const restoreFocusRef = useRef(false);
+  const resizeRef = useRef<{ start: Point; size: Size } | null>(null);
+
+  useEffect(() => {
+    const measure = () => setViewport({ width: innerWidth, height: innerHeight });
+    measure();
+    setMoved(readSavedPosition());
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
+
+  useEffect(() => {
+    syncOpen(open);
+    if (open) inputRef.current?.focus();
+    else if (restoreFocusRef.current) fabRef.current?.focus();
+    restoreFocusRef.current = open;
+  }, [open, syncOpen]);
+
+  const ready = snapshot?.phase === "ready" && snapshot.completedSequence !== null;
+  const ended = snapshot?.phase === "ended";
+
+  useEffect(() => {
+    if (open && ready) confirmRendered(snapshot?.messages.at(-1)?.sequence ?? "0");
+  }, [open, ready, snapshot?.messages, confirmRendered]);
+
+  if (!viewport) return null;
+
+  const fab = clampFab(moved ?? { x: Infinity, y: TOP_GAP }, viewport);
+  // 버튼이 있는 쪽 모서리에 채팅창을 붙이고, 반대쪽 모서리로 크기를 조절한다.
+  const alignRight = fab.x + FAB_SIZE / 2 >= viewport.width / 2;
+  const alignBottom = fab.y + FAB_SIZE / 2 > viewport.height / 2;
+  const maxWidth = Math.min(CHAT_SIZE.maxWidth, viewport.width - PANEL_GAP * 2);
+  const maxHeight = Math.min(
+    CHAT_SIZE.maxHeight,
+    Math.max(viewport.height - TOP_GAP - PANEL_GAP, Math.min(CHAT_SIZE.minHeight, viewport.height)),
+  );
+  const width = Math.min(clamp(size.width, CHAT_SIZE.minWidth, CHAT_SIZE.maxWidth), maxWidth);
+  const height = Math.min(clamp(size.height, CHAT_SIZE.minHeight, CHAT_SIZE.maxHeight), maxHeight);
+  const left = clamp(
+    alignRight ? fab.x + FAB_SIZE - width : fab.x,
+    PANEL_GAP,
+    viewport.width - width - PANEL_GAP,
+  );
+  const top = clamp(
+    alignBottom ? fab.y + FAB_SIZE - height : fab.y,
+    PANEL_GAP,
+    viewport.height - height - PANEL_GAP,
+  );
+
+  const move = (point: Point) => {
+    const next = clampFab(point, viewport);
+    setMoved(next);
+    try {
+      sessionStorage.setItem(POSITION_KEY, JSON.stringify(next));
+    } catch {
+      // 저장소를 쓸 수 없으면 이번 화면에서만 위치를 유지한다.
+    }
+  };
+
+  const resizeBy = (base: Size, dx: number, dy: number) =>
+    setSize({
+      width: clamp(base.width + (alignRight ? -dx : dx), CHAT_SIZE.minWidth, maxWidth),
+      height: clamp(base.height + (alignBottom ? -dy : dy), CHAT_SIZE.minHeight, maxHeight),
+    });
+
+  const resizeHandlers = (horizontal: boolean, vertical: boolean) => ({
+    onPointerDown: (event: PointerEvent<HTMLElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      resizeRef.current = {
+        start: { x: event.clientX, y: event.clientY },
+        size: { width, height },
+      };
+      event.currentTarget.setPointerCapture(event.pointerId);
+    },
+    onPointerMove: (event: PointerEvent<HTMLElement>) => {
+      const drag = resizeRef.current;
+      if (!drag) return;
+      resizeBy(
+        drag.size,
+        horizontal ? event.clientX - drag.start.x : 0,
+        vertical ? event.clientY - drag.start.y : 0,
+      );
+    },
+    onPointerUp: () => {
+      resizeRef.current = null;
+    },
+    onPointerCancel: () => {
+      resizeRef.current = null;
+    },
+  });
+
+  const canSubmit = ready && canSendChat(draft);
+  const submit = () => {
+    if (!canSubmit || !chat.send(draft)) return;
+    setDraft("");
+    inputRef.current?.focus();
+  };
+
+  const { preview, readState } = snapshot ?? {};
+  const previewSender = snapshot?.messages.find(
+    (message) => message.id === preview?.messageId,
+  )?.sender;
+
+  return createPortal(
+    open ? (
+      <section
+        role="dialog"
+        aria-label={`${groupName} 그룹 채팅`}
+        className="fixed z-40 rounded-[20px] shadow-[0_0_20px_#00000040]"
+        style={{ left, top, width, height }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && !event.nativeEvent.isComposing) setOpen(false);
+        }}
+      >
+        <div className="flex h-full flex-col overflow-hidden rounded-[20px] bg-gray-200">
+          <header className="flex shrink-0 items-start justify-between gap-4 border-b border-gray-300 bg-white p-5">
+            <div className="flex min-w-0 items-center gap-4">
+              <img
+                src={groupImageUrl || DEFAULT_GROUP_IMAGE}
+                alt=""
+                className="size-12 shrink-0 rounded-lg border border-gray-200 object-cover"
+              />
+              <div className="flex min-w-0 flex-col gap-1">
+                <strong className="truncate text-body1-16SB text-black">{groupName}</strong>
+                {focusingCount !== undefined && (
+                  <span className="text-caption-12R text-gray-500">
+                    {focusingCount}명 함께 몰입 중
+                  </span>
+                )}
               </div>
-            </li>;
-          })}
-          {pending.map(request => <li className={styles.pending} key={request.clientMessageId}><p>{request.content}</p><span>{request.status === 'failed' ? '전송 실패' : '전송 중…'}</span>{request.status === 'failed' && !ended && <button type="button" disabled={!ready} onClick={() => chat.retry(request.clientMessageId)}>재전송</button>}</li>)}
-        </ol>
-      </div>
-      {newBelow && open && <button className={styles.newBelow} type="button" onClick={() => { setUnpinned(false); setNewBelow(false); if(list.current) list.current.scrollTop = list.current.scrollHeight; }}>새 메시지 ↓</button>}
-      {emoji && <div className={styles.emoji} aria-label="이모지 선택">{EMOJI.map(value => <button key={value} type="button" aria-label={`${value} 넣기`} onClick={() => {
-        const start = input.current?.selectionStart ?? draft.length, end = input.current?.selectionEnd ?? draft.length;
-        setDraft(draft.slice(0,start)+value+draft.slice(end)); setEmoji(false);
-        requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(start+value.length,start+value.length); });
-      }}>{value}</button>)}</div>}
-      <form className={styles.composer} onSubmit={event => { event.preventDefault(); submit(); }}>
-        <textarea ref={input} aria-label="메시지 입력" placeholder={ended ? '채팅이 종료되었어요' : '메시지를 입력하세요'} value={draft} disabled={ended} rows={2} onChange={event => setDraft(event.target.value)} aria-invalid={codePointLength(draft)>2000} onKeyDown={event => {
-          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); submit(); }
-        }} />
-        <div className={styles.composerBar}><button type="button" aria-label="이모지 선택 열기" aria-expanded={emoji} onClick={() => setEmoji(!emoji)} disabled={ended}>☺</button><span className={codePointLength(draft)>2000 ? styles.overLimit : ''}>{codePointLength(draft).toLocaleString('ko-KR')} / 2,000</span><button type="submit" className={styles.send} disabled={!ready || !canSendChat(draft)} aria-label="메시지 전송">↑</button></div>
-      </form>
-    </section>}
-    <div className={styles.fabWrap} style={position ? { left: position.x, top: position.y } : { right:24,bottom:24 }}>
-      {!open && state?.preview && state.readState.hasNew !== false && <div className={styles.preview} style={position ? { left: clamp(position.x + 56 - Math.min(250,viewport.width-32),16,viewport.width-Math.min(250,viewport.width-32)-16)-position.x, right:'auto' } : {}} role="status">{state.preview.content}</div>}
-      {!open && state?.readState.hasNew === true && <span className={styles.new} aria-label="새 메시지">New</span>}
-      <button ref={fab} type="button" className={styles.fab} aria-label={open ? '그룹 채팅 접기' : '그룹 채팅 열기'} aria-expanded={open} title="드래그 또는 Alt+방향키로 이동" onClick={() => { if (skipClick.current) { skipClick.current = false; return; } setOpen(!open); }}
-        onPointerDown={event => { if (!position || event.button !== 0) return; drag.current = { start:{x:event.clientX,y:event.clientY},origin:position,moved:false }; event.currentTarget.setPointerCapture(event.pointerId); }}
-        onPointerMove={event => { const current = drag.current; if(!current) return; const dx=event.clientX-current.start.x,dy=event.clientY-current.start.y; if(Math.abs(dx)+Math.abs(dy)>6) current.moved=true; if(current.moved) move({x:current.origin.x+dx,y:current.origin.y+dy}); }}
-        onPointerUp={event => { if(drag.current?.moved) { skipClick.current=true; if(position) save(position); } drag.current=null; event.currentTarget.releasePointerCapture(event.pointerId); }} onPointerCancel={() => { drag.current=null; }}
-        onKeyDown={event => { if(!event.altKey || !position || !['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)) return; event.preventDefault(); save(move({x:position.x+(event.key==='ArrowRight'?20:event.key==='ArrowLeft'?-20:0),y:position.y+(event.key==='ArrowDown'?20:event.key==='ArrowUp'?-20:0)})); }}>
-        <svg width="25" height="25" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-6 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z" stroke="currentColor" strokeWidth="1.8"/><path d="M7 9h10M7 13h6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg>
-      </button>
-    </div>
-  </div>, document.body);
+            </div>
+            <button
+              type="button"
+              aria-label="채팅창 접기"
+              onClick={() => setOpen(false)}
+              className="grid size-8 shrink-0 place-items-center rounded-full bg-gray-200"
+            >
+              <Image src="/Icons/chat/close.svg" alt="" width={24} height={24} />
+            </button>
+          </header>
+
+          <ChatMessageList
+            snapshot={snapshot}
+            userId={userId}
+            panelWidth={width}
+            notice={getNotice(snapshot)}
+            onReconnect={chat.reconnect}
+            onLoadOlder={chat.older}
+            onRetry={chat.retry}
+          />
+
+          <ChatComposer
+            inputRef={inputRef}
+            draft={draft}
+            onDraftChange={setDraft}
+            onSubmit={submit}
+            canSubmit={canSubmit}
+            ended={ended}
+            panelWidth={width}
+            panelHeight={height}
+          />
+        </div>
+
+        <div
+          {...resizeHandlers(true, false)}
+          className={clsx(
+            "absolute inset-y-5 w-2 cursor-ew-resize touch-none",
+            alignRight ? "-left-1" : "-right-1",
+          )}
+        />
+        <div
+          {...resizeHandlers(false, true)}
+          className={clsx(
+            "absolute inset-x-5 h-2 cursor-ns-resize touch-none",
+            alignBottom ? "-top-1" : "-bottom-1",
+          )}
+        />
+        <button
+          type="button"
+          aria-label="채팅창 크기 조절"
+          title="드래그 또는 방향키로 크기 조절"
+          {...resizeHandlers(true, true)}
+          onKeyDown={(event) => {
+            const dx = { ArrowLeft: -1, ArrowRight: 1 }[event.key] ?? 0;
+            const dy = { ArrowUp: -1, ArrowDown: 1 }[event.key] ?? 0;
+            if (!dx && !dy) return;
+            event.preventDefault();
+            resizeBy({ width, height }, dx * RESIZE_KEY_STEP, dy * RESIZE_KEY_STEP);
+          }}
+          className={clsx(
+            "absolute size-5 touch-none rounded-full",
+            alignRight ? "-left-1" : "-right-1",
+            alignBottom ? "-top-1" : "-bottom-1",
+            alignRight === alignBottom ? "cursor-nwse-resize" : "cursor-nesw-resize",
+          )}
+        />
+      </section>
+    ) : (
+      <ChatFab
+        buttonRef={fabRef}
+        position={fab}
+        alignRight={alignRight}
+        hasNew={readState?.hasNew === true}
+        preview={
+          preview && readState?.hasNew !== false
+            ? {
+                nickname: previewSender?.nickname ?? "",
+                content: preview.content,
+              }
+            : null
+        }
+        onOpen={() => setOpen(true)}
+        onMove={move}
+      />
+    ),
+    document.body,
+  );
 }
