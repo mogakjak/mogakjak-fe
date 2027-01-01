@@ -35,8 +35,9 @@ export default function GroupRoomPage({ groupid }: GroupRoomPageProps) {
     enabled: !!validGroupId && !!data,
   });
   const isHost = useIsGroupHost(memberStatuses);
+  // 그룹 정보가 로딩되기 전에는 타입과 달리 memberStatuses가 없다.
   const focusingCount =
-    Array.from(memberStatuses.values()).filter(
+    Array.from(memberStatuses?.values() ?? []).filter(
       (status) => status.participationStatus !== "NOT_PARTICIPATING",
     ).length || data?.participatingMemberCount || 0;
 
